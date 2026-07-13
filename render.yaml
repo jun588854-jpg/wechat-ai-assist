@@ -1,0 +1,21 @@
+﻿services:
+  - type: web
+    name: wechat-ai-assist-activation
+    runtime: node
+    rootDir: server
+    buildCommand: npm install
+    preDeployCommand: npm run migrate
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: wechat-ai-assist-db
+          property: connectionString
+      - key: NODE_ENV
+        value: production
+
+databases:
+  - name: wechat-ai-assist-db
+    databaseName: wechat_ai_assist
+    user: wechat_ai_assist

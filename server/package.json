@@ -1,0 +1,17 @@
+﻿{
+  "name": "wechat-ai-assist-activation-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "migrate": "node src/run-sql.js migrations/001_activation_codes.sql",
+    "test:db": "node src/run-sql.js sql/test_activation_redemption.sql",
+    "audit": "node src/run-sql.js sql/audit_activation_codes.sql",
+    "create-code": "node src/create-code.js"
+  },
+  "dependencies": {
+    "express": "^4.18.3",
+    "pg": "^8.11.5"
+  }
+}

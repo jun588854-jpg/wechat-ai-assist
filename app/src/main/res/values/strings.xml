@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">聊天军师</string>
+    <string name="accessibility_service_desc">读取微信聊天内容以提供 AI 辅助回复建议</string>
+</resources>

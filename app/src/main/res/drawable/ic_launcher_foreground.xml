@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- ══════════════════════════════════════════
+         安全区：18,18 → 90,90（72×72dp）
+         罗盘中心：(54, 54)，主臂半径 32
+         ══════════════════════════════════════════ -->
+
+    <!-- 外装饰圆环 r=32 -->
+    <path
+        android:strokeColor="#4A72BC"
+        android:strokeWidth="0.9"
+        android:fillColor="#00000000"
+        android:pathData="M22,54 a32,32 0 1,0 64,0 a32,32 0 1,0 -64,0" />
+
+    <!-- 四方向刻度线（N / E / S / W） -->
+    <path android:strokeColor="#6B96D9" android:strokeWidth="1.4" android:fillColor="#00000000"
+        android:pathData="M54,22 L54,26" />
+    <path android:strokeColor="#6B96D9" android:strokeWidth="1.4" android:fillColor="#00000000"
+        android:pathData="M86,54 L82,54" />
+    <path android:strokeColor="#6B96D9" android:strokeWidth="1.4" android:fillColor="#00000000"
+        android:pathData="M54,86 L54,82" />
+    <path android:strokeColor="#6B96D9" android:strokeWidth="1.4" android:fillColor="#00000000"
+        android:pathData="M22,54 L26,54" />
+
+    <!-- ── 星座连线（画在星点后面，星点盖住端点） ── -->
+    <path
+        android:strokeColor="#253E7A"
+        android:strokeWidth="0.7"
+        android:fillColor="#00000000"
+        android:pathData="M36,35 L70,35 M70,35 L74,73 M36,35 L34,73 M70,35 L66,42" />
+
+    <!-- 星座星点 -->
+    <!-- NW：金色，较大 -->
+    <path android:fillColor="#FFD54F"
+        android:pathData="M36,35 m-1.9,0 a1.9,1.9 0 1,0 3.8,0 a1.9,1.9 0 1,0 -3.8,0" />
+    <!-- NE：冷蓝 -->
+    <path android:fillColor="#82B1FF"
+        android:pathData="M70,35 m-1.5,0 a1.5,1.5 0 1,0 3,0 a1.5,1.5 0 1,0 -3,0" />
+    <!-- SE：金色 -->
+    <path android:fillColor="#FFD54F"
+        android:pathData="M74,73 m-1.3,0 a1.3,1.3 0 1,0 2.6,0 a1.3,1.3 0 1,0 -2.6,0" />
+    <!-- SW：冷蓝 -->
+    <path android:fillColor="#82B1FF"
+        android:pathData="M34,73 m-1.5,0 a1.5,1.5 0 1,0 3,0 a1.5,1.5 0 1,0 -3,0" />
+    <!-- 辅助小点 -->
+    <path android:fillColor="#A0C4FF"
+        android:pathData="M66,42 m-0.9,0 a0.9,0.9 0 1,0 1.8,0 a0.9,0.9 0 1,0 -1.8,0" />
+    <path android:fillColor="#A0C4FF"
+        android:pathData="M42,66 m-0.9,0 a0.9,0.9 0 1,0 1.8,0 a0.9,0.9 0 1,0 -1.8,0" />
+
+    <!-- ── 次级罗盘臂（45° × 4，中蓝）── -->
+    <group android:rotation="45" android:pivotX="54" android:pivotY="54">
+        <path android:fillColor="#5584CC"
+            android:pathData="M54,30 L56,51 L54,53 L52,51 Z" />
+    </group>
+    <group android:rotation="135" android:pivotX="54" android:pivotY="54">
+        <path android:fillColor="#5584CC"
+            android:pathData="M54,30 L56,51 L54,53 L52,51 Z" />
+    </group>
+    <group android:rotation="225" android:pivotX="54" android:pivotY="54">
+        <path android:fillColor="#5584CC"
+            android:pathData="M54,30 L56,51 L54,53 L52,51 Z" />
+    </group>
+    <group android:rotation="315" android:pivotX="54" android:pivotY="54">
+        <path android:fillColor="#5584CC"
+            android:pathData="M54,30 L56,51 L54,53 L52,51 Z" />
+    </group>
+
+    <!-- ── 主罗盘四臂 ── -->
+    <!-- 北（白色，亮面） -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M54,22 L57,51 L54,54 L51,51 Z" />
+    <!-- 南（浅蓝，暗面） -->
+    <path android:fillColor="#90CAF9"
+        android:pathData="M54,86 L51,57 L54,54 L57,57 Z" />
+    <!-- 东（浅蓝，暗面） -->
+    <path android:fillColor="#90CAF9"
+        android:pathData="M86,54 L57,51 L54,54 L57,57 Z" />
+    <!-- 西（白色，亮面） -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M22,54 L51,57 L54,54 L51,51 Z" />
+
+    <!-- 内装饰圆环 r=12 -->
+    <path
+        android:strokeColor="#3860A8"
+        android:strokeWidth="0.6"
+        android:fillColor="#00000000"
+        android:pathData="M42,54 a12,12 0 1,0 24,0 a12,12 0 1,0 -24,0" />
+
+    <!-- 中心白圆 r=5 -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M49,54 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0" />
+
+    <!-- 中心品牌蓝点 r=2.2 -->
+    <path android:fillColor="#1565C0"
+        android:pathData="M51.8,54 a2.2,2.2 0 1,0 4.4,0 a2.2,2.2 0 1,0 -4.4,0" />
+
+</vector>
