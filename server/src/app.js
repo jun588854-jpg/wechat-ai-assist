@@ -4,7 +4,10 @@ import pg from "pg";
 
 const { Pool } = pg;
 const app = express();
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: process.env.DATABASE_URL ? { rejectUnauthorized: false } : undefined
+});
 const rateLimitBuckets = new Map();
 
 app.use(express.json({ limit: "16kb" }));
@@ -85,3 +88,4 @@ app.post("/api/activation/redeem", async (req, res) => {
 });
 
 export default app;
+
