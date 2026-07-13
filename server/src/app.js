@@ -83,9 +83,18 @@ app.post("/api/activation/redeem", async (req, res) => {
     });
   } catch (error) {
     console.error("activation redemption failed", error);
-    return res.status(500).json({ ok: false, result_code: "server_error", message: "兑换失败，请稍后再试" });
+    const detail = process.env.NODE_ENV === "production" ? undefined : error.message;
+    return res.status(500).json({
+      ok: false,
+      result_code: "server_error",
+      message: "兑换失败，请稍后再试",
+      error_code: error.code || "unknown_error",
+      error_type: error.name || "Error",
+      detail
+    });
   }
 });
 
 export default app;
+
 
