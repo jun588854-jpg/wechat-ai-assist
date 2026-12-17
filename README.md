@@ -4,7 +4,7 @@
 
 **[下载安卓版 v1.4.20](https://github.com/jun588854-jpg/wechat-ai-assist/releases/download/v1.4.20/WechatAIAssist-v1.4.20.apk)** · [查看版本说明](https://github.com/jun588854-jpg/wechat-ai-assist/releases/tag/v1.4.20)
 
-<img src="docs/images/overview.png" alt="聊天军师功能介绍：选择截图、查看分析、从三种回复建议中挑一句" width="540">
+<img src="docs/images/overview-v1.4.20.png" alt="聊天军师功能介绍：聊天分析、三种回复建议、悬浮助手与回复偏好" width="540">
 
 上图是虚构聊天案例和界面示意。
 
