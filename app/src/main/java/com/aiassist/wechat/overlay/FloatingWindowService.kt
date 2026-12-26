@@ -23,31 +23,41 @@ import android.widget.*
 import androidx.core.app.NotificationCompat
 import com.aiassist.wechat.ImagePickerActivity
 import com.aiassist.wechat.MainActivity
-import com.aiassist.wechat.SubscriptionManager
+import com.aiassist.wechat.R
+import com.aiassist.wechat.ReplyOptionsDialog
+import com.aiassist.wechat.ArkSettings
+import com.aiassist.wechat.AppearancePreferences
 import com.aiassist.wechat.ai.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 class FloatingWindowService : Service() {
 
     // ── 设计系统 ──────────────────────────────────────────────────────────
-    private val cDark    get() = Color.parseColor("#111111")
-    private val cBg      get() = Color.WHITE
-    private val cSurface get() = Color.parseColor("#F7F7F8")
-    private val cBorder  get() = Color.parseColor("#EBEBEB")
-    private val cText1   get() = Color.parseColor("#111111")
-    private val cText2   get() = Color.parseColor("#9B9B9B")
-    private val cBlue    get() = Color.parseColor("#2563EB")
-    private val cAmber   get() = Color.parseColor("#D97706")
-    private val cAmberBg get() = Color.parseColor("#FFFBEB")
-    private val cRed     get() = Color.parseColor("#DC2626")
-    private val cRedBg   get() = Color.parseColor("#FEF2F2")
-    private val cGreen   get() = Color.parseColor("#059669")
-    private val cGreenBg get() = Color.parseColor("#ECFDF5")
-    private val cOrange  get() = Color.parseColor("#EA580C")
-    private val cOrangeBg get() = Color.parseColor("#FFF7ED")
+    private val aurora get() = AppearancePreferences.isAurora(this)
+    private val isometric get() = AppearancePreferences.isIsometric(this)
+    private fun theme(classic: String, glow: String, soft3d: String) =
+        Color.parseColor(if (aurora) glow else if (isometric) soft3d else classic)
+    private val cDark    get() = theme("#111111", "#090811", "#252039")
+    private val cBg      get() = theme("#FFFFFF", "#F20B0A13", "#FFF8FBFF")
+    private val cSurface get() = theme("#F7F7F8", "#E61A1730", "#F1ECFF")
+    private val cBorder  get() = theme("#EBEBEB", "#4D756A9A", "#D7CFF0")
+    private val cText1   get() = theme("#111111", "#F7F5FF", "#252039")
+    private val cText2   get() = theme("#62666D", "#AAA5BD", "#726C84")
+    private val cBlue    get() = theme("#007AFF", "#9B8CFF", "#7659D6")
+    private val cAmber   get() = theme("#D97706", "#FFC56E", "#C87936")
+    private val cAmberBg get() = theme("#FFFBEB", "#D9272033", "#FFF1D9")
+    private val cRed     get() = theme("#DC2626", "#FF718A", "#D94C70")
+    private val cRedBg   get() = theme("#FEF2F2", "#D92A1724", "#FFE5EC")
+    private val cGreen   get() = theme("#059669", "#68E0B0", "#2F9C78")
+    private val cGreenBg get() = theme("#ECFDF5", "#D9132828", "#DDF6EA")
+    private val cRose    get() = theme("#D6336C", "#FF8FB8", "#C2507A")
+    private val cOrange  get() = theme("#EA580C", "#FF9A6C", "#C96D46")
+    private val cOrangeBg get() = theme("#FFF7ED", "#D92A1D24", "#FFEADC")
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density + 0.5f).toInt()
     private fun dpf(v: Int) = v * resources.displayMetrics.density
@@ -56,11 +66,28 @@ class FloatingWindowService : Service() {
     private fun rectStroke(color: Int, strokeColor: Int, r: Int = 10) = GradientDrawable().apply {
         setColor(color); cornerRadius = dpf(r); setStroke(1, strokeColor)
     }
+    private fun glass(r: Int = 14) = when {
+        aurora -> GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            intArrayOf(Color.parseColor("#F02A2250"), Color.parseColor("#EE101426"), Color.parseColor("#F01A102D")))
+            .apply { cornerRadius = dpf(r); setStroke(dp(1), cBorder) }
+        isometric -> GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            intArrayOf(Color.parseColor("#FFFFFBFF"), Color.parseColor("#FFF0E9FF"), Color.parseColor("#FFE5F6EF")))
+            .apply { cornerRadius = dpf(r); setStroke(dp(1), cBorder) }
+        else -> rectStroke(cBg, cBorder, r)
+    }
 
     // ── 成员变量 ──────────────────────────────────────────────────────────
     private lateinit var windowManager: WindowManager
     private var suggestView: LinearLayout? = null
     private var contentLayout: LinearLayout? = null
+    private var contentScroll: BoundedScrollView? = null
+    private var actionBar: LinearLayout? = null
+    private var resizeButton: ImageButton? = null
+    private var panelExpanded = false
+    private var displayedResultId: String? = null
+    private var currentResult: ReplyResult? = null
+    private var currentResultOwner: String? = null
+    private var refreshBackup: ReplyResult? = null
     private var fabContainer: View? = null
 
     private var stageChip: TextView? = null
@@ -71,18 +98,27 @@ class FloatingWindowService : Service() {
     private var fabProfileLabel: TextView? = null
 
     private var lastAnalysis: String = ""
+    private var lastAnalysisOwner: String? = null
+    private var showingTopics = false
+    private var optionsDialog: android.app.AlertDialog? = null
 
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private var analysisJob: Job? = null
     private val prefs by lazy { getSharedPreferences("ai_settings", Context.MODE_PRIVATE) }
     private val idleHandler = Handler(Looper.getMainLooper())
     private val idleRunnable = Runnable {
-        fabContainer?.animate()?.alpha(0.3f)?.setDuration(800)?.start()
+        fabContainer?.animate()?.alpha(0.65f)?.setDuration(800)?.start()
     }
 
     companion object {
         private const val NOTIF_ID = 1001
         private const val CHANNEL_ID = "ai_floating"
         var instance: FloatingWindowService? = null
+        private var mainScreenVisible = false
+        fun setMainScreenVisible(visible: Boolean) {
+            mainScreenVisible = visible
+            instance?.applyHostVisibility()
+        }
         fun show(result: ReplyResult) { instance?.updateSuggestions(result) }
         fun showLoading() { instance?.setLoading(true) }
         fun hide() { instance?.hideWindow() }
@@ -100,9 +136,15 @@ class FloatingWindowService : Service() {
         createSuggestView()
         createFab()
         instance = this
+        applyHostVisibility()
     }
 
     override fun onDestroy() {
+        optionsDialog?.dismiss()
+        ImagePickerActivity.cancelAnalysis()
+        AIReplyEngine.cancelRequest()
+        AIReplyEngine.clearImageContext()
+        scope.cancel()
         super.onDestroy()
         instance = null
         idleHandler.removeCallbacks(idleRunnable)
@@ -111,6 +153,11 @@ class FloatingWindowService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun applyHostVisibility() {
+        fabContainer?.visibility = if (mainScreenVisible) View.GONE else View.VISIBLE
+        if (mainScreenVisible) hideWindow()
+    }
 
     private fun buildNotification() = run {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -128,42 +175,109 @@ class FloatingWindowService : Service() {
     // ── 建议面板 ──────────────────────────────────────────────────────────
 
     private fun createSuggestView() {
-        // 外层：深色圆角顶部
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                setColor(cDark)
-                cornerRadii = floatArrayOf(dpf(20), dpf(20), dpf(20), dpf(20), 0f, 0f, 0f, 0f)
+            background = glass(16)
+            clipToOutline = true
+            elevation = dpf(8)
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), 0, dp(4), 0)
+            background = rect(if (aurora) Color.parseColor("#D91C1831") else cSurface, 16)
+        }
+        header.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_lucide_message_circle)
+            imageTintList = android.content.res.ColorStateList.valueOf(cBlue)
+            setPadding(dp(4), dp(12), dp(4), dp(12))
+            contentDescription = "聊天军师"
+        }, LinearLayout.LayoutParams(dp(30), dp(48)))
+        val chips = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        chips.addView(iconButton(R.drawable.ic_lucide_settings_2, "回复偏好") { showPreferenceSelection() },
+            LinearLayout.LayoutParams(dp(48), dp(48)))
+        header.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(chips)
+        }, LinearLayout.LayoutParams(0, dp(48), 1f))
+        resizeButton = iconButton(R.drawable.ic_lucide_chevron_up, "展开面板") {
+            panelExpanded = !panelExpanded
+            updatePanelSize()
+        }
+        header.addView(resizeButton, LinearLayout.LayoutParams(dp(48), dp(48)))
+        header.addView(iconButton(R.drawable.ic_lucide_x, "关闭建议") {
+            hideWindow()
+        }, LinearLayout.LayoutParams(dp(48), dp(48)))
+        layout.addView(header, mp())
+        divider(layout)
+
+        val scroll = BoundedScrollView(this)
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        scroll.addView(content, mp())
+        layout.addView(scroll, mp())
+        contentScroll = scroll
+        contentLayout = content
+
+        val toolbar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(cSurface)
+            setPadding(dp(5), dp(7), dp(5), dp(9))
+            visibility = View.GONE
+        }
+        fun action(label: String, icon: Int, colorIndex: Int, onClick: (View) -> Unit) {
+            val button = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                contentDescription = label
+                tooltipText = label
+                // Flat toolbar: the reply cards are the focus, not the buttons.
+                background = rect(Color.TRANSPARENT, 12)
+                applyPressMotion(this)
+                setOnClickListener { onClick(it) }
+            }
+            button.addView(ImageView(this).apply {
+                setImageResource(icon)
+                imageTintList = android.content.res.ColorStateList.valueOf(actionIconColor(colorIndex))
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                setPadding(dp(1), dp(1), dp(1), dp(1))
+            }, LinearLayout.LayoutParams(dp(22), dp(22)))
+            button.addView(TextView(this).apply {
+                text = label
+                textSize = 10.5f
+                maxLines = 1
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setTextColor(if (aurora) cText1 else cText2)
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(17)).apply {
+                topMargin = dp(4)
+            })
+            toolbar.addView(button, LinearLayout.LayoutParams(0, dp(50), 1f).apply {
+                setMargins(dp(3), 0, dp(3), 0)
+            })
+        }
+        action("加截图", R.drawable.ic_lucide_image_plus, 0) { addScreenshot() }
+        action("换一批", R.drawable.ic_lucide_refresh_cw, 1) { regenerate() }
+        action("补充需求", R.drawable.ic_lucide_pencil, 2) {
+            if (!AIReplyEngine.canRequest() || ImagePickerActivity.isProcessing) {
+                toast("请先完成当前分析")
+            } else {
+                optionsDialog?.dismiss()
+                optionsDialog = ReplyOptionsDialog.show(this, overlay = true) { regenerate() }
             }
         }
-
-        // 顶部 chip 区（深色背景天然继承）
-        val chipsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
+        action("更多", R.drawable.ic_lucide_grid_2x2, 3) { anchor ->
+            PopupMenu(this, anchor).apply {
+                menu.add("新话题").setOnMenuItemClickListener { changeTopic(); true }
+                show()
+            }
         }
-        profileChip = chipText(currentProfileName(), solid = true) { showProfileSelection() }
-        stageChip   = chipText(AIReplyEngine.currentStage.label) { showStageSelection() }
-        mbtiChip    = chipText(AIReplyEngine.currentMbti?.label ?: "默认")  { showMbtiSelection() }
-
-        val lp1 = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            .also { it.marginEnd = dp(6) }
-        chipsRow.addView(profileChip, lp1)
-        chipsRow.addView(stageChip, lp1)
-        chipsRow.addView(mbtiChip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        layout.addView(chipsRow, mp())
-
-        // 白色内容区
-        val contentWrapper = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(cBg)
-        }
-        val sv = BoundedScrollView(this)
-        val cl = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        sv.addView(cl, mp())
-        contentWrapper.addView(sv, mp())
-        layout.addView(contentWrapper, mp())
-        contentLayout = cl
+        layout.addView(toolbar, mp())
+        actionBar = toolbar
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT,
@@ -171,170 +285,261 @@ class FloatingWindowService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
             PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.BOTTOM }
-
         suggestView = layout
         windowManager.addView(layout, params)
         layout.visibility = View.GONE
     }
 
+    private fun iconButton(icon: Int, label: String, action: () -> Unit) = ImageButton(this).apply {
+        setImageResource(icon)
+        imageTintList = android.content.res.ColorStateList.valueOf(cText2)
+        setBackgroundColor(Color.TRANSPARENT)
+        contentDescription = label
+        tooltipText = label
+        setPadding(dp(15), dp(15), dp(15), dp(15))
+        setOnClickListener { action() }
+    }
+
+    private fun optionButtonBackground(selected: Boolean): GradientDrawable {
+        val colors = when {
+            isometric && selected -> intArrayOf(Color.parseColor("#FFE2D9FF"), Color.parseColor("#FFD7F2E7"))
+            isometric -> intArrayOf(Color.parseColor("#FFFFFFFF"), Color.parseColor("#FFECE5FF"))
+            aurora && selected -> intArrayOf(Color.parseColor("#FF4B3A88"), Color.parseColor("#FF272454"))
+            aurora -> intArrayOf(Color.parseColor("#FF2A244B"), Color.parseColor("#FF17182C"))
+            selected -> intArrayOf(Color.parseColor("#FFEAF4FF"), Color.parseColor("#FFF3F8FF"))
+            else -> intArrayOf(Color.WHITE, Color.parseColor("#FFF7F7F8"))
+        }
+        return GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, colors).apply {
+            cornerRadius = dpf(12)
+            setStroke(dp(1), if (selected) cBlue else cBorder)
+        }
+    }
+
+    private fun actionIconColor(index: Int): Int {
+        val colors = when {
+            aurora -> intArrayOf(0xFFB7AAFF.toInt(), 0xFF82BFFF.toInt(), 0xFF72E8C6.toInt(), 0xFFFFAE83.toInt())
+            isometric -> intArrayOf(0xFF7659D6.toInt(), 0xFF557ED3.toInt(), 0xFF319B7B.toInt(), 0xFFB96B78.toInt())
+            else -> intArrayOf(0xFF1677E8.toInt(), 0xFF6554D9.toInt(), 0xFF168A73.toInt(), 0xFF657080.toInt())
+        }
+        return colors[index.coerceIn(0, 3)]
+    }
+
+    private fun applyPressMotion(view: View) {
+        val restingElevation = if (isometric) dpf(5) else dpf(1)
+        view.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> view.animate()
+                    .scaleX(0.96f).scaleY(0.96f).translationY(dpf(2))
+                    .setDuration(80).withStartAction { view.elevation = dpf(1) }.start()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> view.animate()
+                    .scaleX(1f).scaleY(1f).translationY(0f)
+                    .setDuration(150).withEndAction { view.elevation = restingElevation }.start()
+            }
+            false
+        }
+    }
+
     private fun chipText(text: String, solid: Boolean = false, onClick: () -> Unit = {}) =
         TextView(this).apply {
             this.text = text; textSize = 11f; gravity = Gravity.CENTER
-            setTextColor(if (solid) cDark else Color.WHITE)
-            background = pill(if (solid) Color.WHITE else Color.parseColor("#2AFFFFFF"))
-            setPadding(dp(10), dp(5), dp(10), dp(5))
+            maxLines = 1; maxWidth = dp(100); minHeight = dp(48)
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setTextColor(if (solid) cBlue else cText1)
+            setPadding(dp(10), 0, dp(10), 0)
             setOnClickListener { onClick() }
         }
 
-    private inner class BoundedScrollView(ctx: Context) : ScrollView(ctx) {
-        private val maxH = (resources.displayMetrics.heightPixels * 0.55).toInt()
-        override fun onMeasure(w: Int, h: Int) =
-            super.onMeasure(w, MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST))
+    private fun updatePanelSize() {
+        resizeButton?.setImageResource(if (panelExpanded) R.drawable.ic_lucide_chevron_down else R.drawable.ic_lucide_chevron_up)
+        val label = if (panelExpanded) "收起面板" else "展开面板"
+        resizeButton?.contentDescription = label
+        resizeButton?.tooltipText = label
+        contentScroll?.requestLayout()
     }
 
-    private fun clearContent() = contentLayout?.removeAllViews()
+    private inner class BoundedScrollView(ctx: Context) : ScrollView(ctx) {
+        override fun onMeasure(w: Int, h: Int) {
+            val available = resources.displayMetrics.heightPixels
+            val maxHeight = (available * (if (panelExpanded) 0.88 else AppearancePreferences.heightFraction(this@FloatingWindowService)) - dp(108))
+                .toInt().coerceAtLeast(dp(72))
+            super.onMeasure(w, MeasureSpec.makeMeasureSpec(maxHeight, MeasureSpec.AT_MOST))
+        }
+    }
+
+    private fun clearContent() {
+        contentLayout?.removeAllViews()
+        actionBar?.visibility = View.GONE
+        contentScroll?.scrollTo(0, 0)
+    }
 
     fun updateSuggestions(result: ReplyResult) {
         val layout = suggestView ?: return
+        currentResult = result
+        currentResultOwner = ProfileStore.getCurrentId(this)
+        refreshBackup = null
         clearContent()
         val cl = contentLayout ?: return
+        if (displayedResultId != result.feedbackId) {
+            panelExpanded = false
+            displayedResultId = result.feedbackId
+            updatePanelSize()
+        }
         updateChatProfileVisibility()
-        if (result.analysis.isNotBlank()) lastAnalysis = result.analysis
-
-        val px = dp(20); val py = dp(12)
+        val bodySize = AppearancePreferences.textSize(this)
+        showingTopics = result.replies.isNotEmpty() && result.replyLabels.isEmpty()
+        if (result.inputStatus != "清晰") {
+            lastAnalysis = ""
+            lastAnalysisOwner = null
+        }
+        if (result.analysis.isNotBlank()) {
+            lastAnalysis = result.analysis
+            lastAnalysisOwner = ProfileStore.getCurrentId(this)
+        }
+        val px = dp(16)
         val ds = com.aiassist.wechat.ai.DisplaySettings
-
-        // 情绪行
-        if (result.emotion.isNotBlank() && ds.get(this, ds.EMOTION)) {
-            cl.addView(LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(px, dp(10), px, dp(10))
-                addView(TextView(this@FloatingWindowService).apply {
-                    text = "情绪"; textSize = 10f; setTextColor(cText2)
-                    setPadding(0, 0, dp(8), 0)
-                })
-                addView(TextView(this@FloatingWindowService).apply {
-                    text = result.emotion; textSize = 11f; setTextColor(cText1)
-                })
-            }, mp())
-            divider(cl)
+        if (result.inputNotice.isNotBlank()) {
+            val continuation = result.inputStatus == "清晰" && result.lastSpeaker == "用户"
+            cl.addView(sectionCard(if (continuation) cSurface else cAmberBg, if (continuation) cBlue else cAmber,
+                if (continuation) "接续参考" else result.inputStatus.takeIf { it != "清晰" } ?: "信息提示",
+                result.inputNotice, px), mp())
         }
-
-        // 时机
-        if (result.timeline.isNotBlank() && ds.get(this, ds.TIMELINE)) {
-            cl.addView(sectionCard(cGreenBg, cGreen, "时机", result.timeline, px), mp(t = dp(10), b = 0))
-        }
-
-        // Naval 点评（含危险信号，必显示）
         if (result.warning.isNotBlank() && ds.get(this, ds.WARNING)) {
-            cl.addView(sectionCard(cAmberBg, cAmber, "⚠ 注意", result.warning, px), mp(t = dp(10), b = 0))
+            cl.addView(sectionCard(cAmberBg, cAmber, "注意", result.warning, px), mp())
         }
 
-        // Naval 分析
-        if (result.analysis.isNotBlank() && ds.get(this, ds.ANALYSIS)) {
-            cl.addView(sectionCard(cSurface, cBlue, "分析", result.analysis, px), mp(t = dp(10), b = 0))
+        val details = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            tag = "analysis-details"
         }
-
-
-
-        // 草稿评审
+        fun detail(enabled: Boolean, title: String, value: String) {
+            if (enabled && value.isNotBlank()) details.addView(sectionCard(cSurface, if (title == "分析") cBlue else cText2, title, value, px), mp())
+        }
+        detail(ds.get(this, ds.ANALYSIS), "分析", result.analysis)
+        detail(ds.get(this, ds.EMOTION), "情绪", result.emotion)
+        detail(ds.get(this, ds.TIMELINE), "时机", result.timeline)
         if (result.draftEvaluation.isNotBlank() && ds.get(this, ds.DRAFT)) {
-            val draftContent = buildString {
-                append(result.draftEvaluation)
-                if (result.draftOptimized.isNotBlank() && result.draftOptimized != "这条已经很好") {
-                    append("\n\n→ ${result.draftOptimized}")
-                }
-            }
-            val card = sectionCard(cOrangeBg, cOrange, "草稿", draftContent, px)
+            detail(true, "草稿", result.draftEvaluation)
             if (result.draftOptimized.isNotBlank() && result.draftOptimized != "这条已经很好") {
-                (card.getChildAt(1) as? LinearLayout)?.addView(
-                    TextView(this).apply {
-                        text = "复制优化版本"; textSize = 10f; setTextColor(cOrange)
-                        setPadding(0, dp(6), 0, 0)
-                        setOnClickListener { copyToClipboard(result.draftOptimized); toast("已复制") }
-                    }, mp(t = dp(4))
-                )
+                detail(true, "优化版本", result.draftOptimized)
+                details.addView(TextView(this).apply {
+                    text = "复制优化版本"; textSize = 12f; setTextColor(cBlue)
+                    minHeight = dp(48); gravity = Gravity.CENTER_VERTICAL
+                    setPadding(px, 0, px, 0)
+                    setOnClickListener { copyToClipboard(result.draftOptimized); toast("已复制") }
+                }, mp())
             }
-            cl.addView(card, mp(t = dp(10), b = 0))
+        }
+        if (details.childCount > 0) {
+            cl.addView(details, mp())
         }
 
-        // 回复建议
-        divider(cl, dp(12))
-        cl.addView(TextView(this).apply {
-            text = "回复建议"; textSize = 10f; setTextColor(cText2)
-            setPadding(px, dp(10), px, dp(6)); letterSpacing = 0.08f
+        // Each reply is a chat-bubble card so the sendable text stands apart from the analysis.
+        val accents = listOf(cBlue, cGreen, cAmber, cRose)
+        if (result.replies.isNotEmpty()) cl.addView(TextView(this).apply {
+            text = "点卡片复制 · 长按收藏"
+            textSize = 11f; setTextColor(cText2)
+            setPadding(dp(16), dp(10), dp(16), 0)
         }, mp())
-
         result.replies.forEachIndexed { idx, suggestion ->
-            if (idx > 0) divider(cl)
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(px, dp(14), dp(12), dp(14))
-            }
-            row.addView(TextView(this).apply {
-                text = suggestion; textSize = 14f; setTextColor(cText1)
-                setTypeface(null, Typeface.NORMAL)
-                setOnClickListener { copyToClipboard(suggestion); hideWindow(); toast("已复制") }
-            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            row.addView(TextView(this).apply {
-                text = "♡"; textSize = 15f; setTextColor(cText2); gravity = Gravity.CENTER
-                setPadding(dp(12), 0, 0, 0)
-                setOnClickListener {
-                    AIReplyEngine.currentMbti?.let { mbti ->
-                        FeedbackStore.save(this@FloatingWindowService, suggestion,
-                            AIReplyEngine.currentStage, mbti)
-                    }
-                    UserStyle.autoLearn(this@FloatingWindowService, suggestion)
-                    copyToClipboard(suggestion); hideWindow()
-                    toast("已收藏 ✓")
+            val accent = accents[idx % accents.size]
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), dp(10), dp(14), dp(12))
+                background = GradientDrawable().apply {
+                    setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(accent, if (aurora) 0x26 else 0x14))
+                    setStroke(dp(1), androidx.core.graphics.ColorUtils.setAlphaComponent(accent, 0x40))
+                    val r = dpf(14); val tail = dpf(4)
+                    cornerRadii = floatArrayOf(r, r, r, r, r, r, tail, tail)
                 }
+            }
+            // No per-card buttons: tap copies, long-press favorites, so four cards stay calm.
+            val labelText = result.replyLabels.getOrNull(idx) ?: "话题 ${idx + 1}"
+            val label = TextView(this).apply {
+                text = labelText
+                textSize = 11f
+                setTextColor(accent)
+                setTypeface(null, Typeface.BOLD)
+                setPadding(0, 0, 0, dp(4))
+            }
+            item.addView(label, mp())
+            item.addView(TextView(this).apply {
+                text = suggestion; textSize = bodySize + 1; setTextColor(cText1)
+                setLineSpacing(dpf(2), 1f)
+            }, mp())
+            item.setOnClickListener {
+                copyToClipboard(suggestion)
+                hideWindow()
+                toast("已复制")
+            }
+            var favorited = false
+            item.setOnLongClickListener {
+                if (!favorited) {
+                    favorited = true
+                    FeedbackStore.save(this, suggestion)
+                    label.text = "$labelText ★"
+                    toast("已收藏")
+                }
+                true
+            }
+            item.contentDescription = "回复${idx + 1}：$suggestion。点按复制，长按收藏"
+            cl.addView(item, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                setMargins(dp(12), if (idx == 0) dp(10) else dp(4), dp(12), dp(4))
             })
-            cl.addView(row, mp())
         }
 
-        // 底部操作
-        divider(cl, dp(4))
-        cl.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-            setPadding(0, 0, dp(8), dp(8))
-            listOf("＋截图" to { addScreenshot() }, "换一批" to { regenerate() }, "新话题" to { changeTopic() }, "关闭" to { hideWindow() })
-                .forEach { (txt, action) ->
-                    addView(TextView(this@FloatingWindowService).apply {
-                        text = txt; textSize = 11f; gravity = Gravity.CENTER
-                        setTextColor(if (txt == "关闭") cText2 else cBlue)
-                        setPadding(dp(10), dp(10), dp(10), dp(10))
-                        setOnClickListener { action() }
-                    })
+        if (DisplaySettings.get(this, DisplaySettings.FEEDBACK)) {
+            divider(cl)
+            val feedback = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(dp(8), 0, dp(8), 0)
+            }
+            fun markFeedback(selected: String?) {
+                for (i in 0 until feedback.childCount) (feedback.getChildAt(i) as TextView).apply {
+                    val label = ReplyPreferences.ratings[i]
+                    text = if (selected == label) "$label · 已记" else label
+                    setTextColor(if (selected == label) cGreen else cText2)
+                    isSelected = selected == label
+                    background = optionButtonBackground(selected == label)
+                    elevation = if (isometric) dpf(if (selected == label) 2 else 4) else dpf(1)
                 }
-        }, mp())
-
+            }
+            ReplyPreferences.ratings.forEach { label ->
+                feedback.addView(TextView(this).apply {
+                    textSize = 11f; gravity = Gravity.CENTER; minHeight = dp(48)
+                    setPadding(dp(4), dp(8), dp(4), dp(8)); applyPressMotion(this)
+                    setOnClickListener {
+                        ReplyPreferences.rate(this@FloatingWindowService, result.feedbackId, label)
+                        markFeedback(label)
+                        toast("评价已保存在本机，不保存聊天内容")
+                    }
+                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(dp(4), dp(6), dp(4), dp(8))
+                })
+            }
+            markFeedback(ReplyPreferences.rating(this, result.feedbackId))
+            cl.addView(feedback, mp())
+        }
+        actionBar?.visibility = View.VISIBLE
         layout.visibility = View.VISIBLE
     }
 
-    // 带左边框的内容卡片
+    // Flat analysis band; notices retain their semantic accent color.
     private fun sectionCard(bg: Int, accent: Int, title: String, body: String, px: Int): LinearLayout {
         val outer = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            background = rect(bg, 10)
-            setPadding(px, 0, 0, 0)
-        }
-        val bar = View(this).apply { setBackgroundColor(accent) }
-        outer.addView(bar, LinearLayout.LayoutParams(dp(3), LinearLayout.LayoutParams.MATCH_PARENT))
-
-        val inner = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setBackgroundColor(bg)
+            setPadding(px, dp(8), px, dp(8))
         }
-        inner.addView(TextView(this).apply {
-            text = title; textSize = 10f; setTextColor(accent)
-            letterSpacing = 0.06f; setPadding(0, 0, 0, dp(4))
+        outer.addView(TextView(this).apply {
+            text = title; textSize = 12f; setTextColor(accent)
+            setTypeface(null, Typeface.BOLD)
+            letterSpacing = 0f; setPadding(0, 0, 0, dp(4))
         })
-        inner.addView(TextView(this).apply {
-            text = body; textSize = 12f; setTextColor(cText1)
-            setLineSpacing(dpf(3), 1f)
+        outer.addView(TextView(this).apply {
+            text = body; textSize = AppearancePreferences.textSize(this@FloatingWindowService); setTextColor(cText1)
+            setLineSpacing(dpf(1), 1f)
         })
-        outer.addView(inner, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         return outer
     }
 
@@ -345,20 +550,21 @@ class FloatingWindowService : Service() {
     }
 
     private fun regenerate() {
-        if (!AIReplyEngine.canRequest()) { toast("请稍候再试"); return }
-        val cached = AIReplyEngine.lastBase64Image ?: return
-        scope.launch {
-            setLoading(true)
-            val (result, error) = AIReplyEngine.generateRepliesFromImage(cached)
+        if (showingTopics) { changeTopic(); return }
+        if (analysisJob?.isActive == true || !AIReplyEngine.canRequest() || ImagePickerActivity.isProcessing) { toast("请稍候再试"); return }
+        analysisJob = scope.launch {
+            setLoading(true, preserveReplies = true)
+            val (result, error) = AIReplyEngine.regenerateReplies()
             if (result != null) updateSuggestions(result) else updateError(error ?: "生成失败")
         }
     }
 
     private fun changeTopic() {
-        if (!AIReplyEngine.canRequest()) { toast("请稍候再试"); return }
-        scope.launch {
-            setLoading(true)
-            val (replies, error) = AIReplyEngine.generateTopicStarters(lastAnalysis)
+        if (analysisJob?.isActive == true || !AIReplyEngine.canRequest() || ImagePickerActivity.isProcessing) { toast("请稍候再试"); return }
+        analysisJob = scope.launch {
+            setLoading(true, preserveReplies = true)
+            val context = if (lastAnalysisOwner == ProfileStore.getCurrentId(this@FloatingWindowService)) lastAnalysis else ""
+            val (replies, error) = AIReplyEngine.generateTopicStarters(context)
             if (replies.isNotEmpty()) updateSuggestions(ReplyResult(analysis = "", replies = replies))
             else updateError(error ?: "生成失败")
         }
@@ -372,7 +578,14 @@ class FloatingWindowService : Service() {
         })
     }
 
-    fun setLoading(loading: Boolean) {
+    fun setLoading(loading: Boolean, preserveReplies: Boolean = false) {
+        refreshBackup = currentResult?.takeIf {
+            loading && preserveReplies && it.replies.isNotEmpty() && currentResultOwner == ProfileStore.getCurrentId(this)
+        }
+        if (refreshBackup == null) {
+            currentResult = null
+            if (!preserveReplies) showingTopics = false
+        }
         val layout = suggestView ?: return; clearContent()
         val cl = contentLayout ?: return
         if (loading) {
@@ -382,9 +595,21 @@ class FloatingWindowService : Service() {
             }
             row.addView(ProgressBar(this).apply { layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)) })
             row.addView(TextView(this).apply {
-                text = "  聊天军师分析中..."; textSize = 13f; setTextColor(cText2)
+                text = if (refreshBackup != null) "  正在换一批回复..." else "  聊天军师分析中..."
+                textSize = 13f; setTextColor(cText2)
             })
             cl.addView(row)
+            cl.addView(TextView(this).apply {
+                text = "取消分析"; textSize = 13f; setTextColor(cBlue)
+                gravity = Gravity.END
+                setPadding(dp(20), dp(12), dp(20), dp(16))
+                setOnClickListener {
+                    ImagePickerActivity.cancelAnalysis()
+                    analysisJob?.cancel()
+                    AIReplyEngine.cancelRequest()
+                    if (!restorePreviousResult("已取消刷新，上一批回复仍可使用。")) hideWindow()
+                }
+            })
             layout.visibility = View.VISIBLE
         } else {
             layout.visibility = View.GONE
@@ -392,6 +617,8 @@ class FloatingWindowService : Service() {
     }
 
     fun updateError(msg: String) {
+        if (restorePreviousResult("$msg\n已保留上一批回复，可继续复制或再次刷新。")) return
+        currentResult = null
         val layout = suggestView ?: return; clearContent()
         val cl = contentLayout ?: return
         cl.addView(LinearLayout(this).apply {
@@ -406,26 +633,73 @@ class FloatingWindowService : Service() {
                 setOnClickListener { hideWindow() }
             }, mp())
         }, mp())
+        actionBar?.visibility = if (AIReplyEngine.hasImageContext()) View.VISIBLE else View.GONE
         layout.visibility = View.VISIBLE
+    }
+
+    private fun restorePreviousResult(message: String): Boolean {
+        val previous = refreshBackup ?: return false
+        refreshBackup = null
+        if (currentResultOwner != ProfileStore.getCurrentId(this)) return false
+        updateSuggestions(previous)
+        contentLayout?.addView(sectionCard(cAmberBg, cAmber, "本次未更新", message, dp(16)).apply {
+            tag = "refresh-notice"
+        }, 0, mp())
+        return true
+    }
+
+    private fun clearResultMemory() {
+        currentResult = null
+        currentResultOwner = null
+        refreshBackup = null
     }
 
     fun hideWindow() { suggestView?.visibility = View.GONE }
 
     // ── 选择弹出层 ────────────────────────────────────────────────────────
 
+    private fun showPreferenceSelection() {
+        if (AIReplyEngine.isRequesting || ImagePickerActivity.isProcessing) { toast("请先完成或取消当前分析"); return }
+        val feelingExpression = ReplyPreferences.isFeelingExpressionEnabled(this)
+        optionsDialog?.dismiss()
+        optionsDialog = android.app.AlertDialog.Builder(this)
+            .setTitle("回复偏好")
+            .setItems(arrayOf("聊天对象 · ${currentProfileName()}",
+                "关系参考（可选） · ${AIReplyEngine.currentStage.label}",
+                "MBTI（可选） · ${AIReplyEngine.currentMbti?.label ?: "不设置"}",
+                "${FeelingExpressionMode.LABEL} · ${if (feelingExpression) "已开启" else "已关闭"}")) { _, which ->
+                when (which) {
+                    0 -> showProfileSelection()
+                    1 -> showStageSelection()
+                    2 -> showMbtiSelection()
+                    3 -> {
+                        ReplyPreferences.setFeelingExpressionEnabled(this, !feelingExpression)
+                        toast(if (feelingExpression) "已关闭感受表达" else "已开启感受表达")
+                    }
+                }
+            }.setNegativeButton("关闭", null).create().apply {
+                window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+                show()
+            }
+    }
+
     private fun showProfileSelection() {
+        if (AIReplyEngine.isRequesting || ImagePickerActivity.isProcessing) { toast("请先完成或取消当前分析"); return }
         val layout = suggestView ?: return; clearContent()
         val cl = contentLayout ?: return
         selHeader(cl, "聊天对象")
         val profiles = ProfileStore.getAll(this)
         val curId = ProfileStore.getCurrentId(this)
 
-        selRow(cl, "默认", null, curId == null) {
+        selRow(cl, "不指定对象", null, curId == null) {
+            AIReplyEngine.clearImageContext()
+            clearResultMemory()
+            lastAnalysis = ""
             ProfileStore.clearCurrentId(this)
-            profileChip?.text = "默认"; fabProfileLabel?.text = "默认"; hideWindow()
+            reloadPreferences(); hideWindow()
         }
         profiles.forEach { p ->
-            selRow(cl, p.name, "${p.mbti.label} · ${p.stage.label}", p.id == curId) {
+            selRow(cl, p.name, "${p.mbti?.label ?: "不设置"} · ${p.stage.label}", p.id == curId) {
                 applyProfile(p); hideWindow()
             }
         }
@@ -434,17 +708,19 @@ class FloatingWindowService : Service() {
     }
 
     private fun applyProfile(profile: Profile) {
+        AIReplyEngine.clearImageContext()
+        clearResultMemory()
+        lastAnalysis = ""
         ProfileStore.setCurrentId(this, profile.id)
         AIReplyEngine.currentMbti = profile.mbti; AIReplyEngine.currentStage = profile.stage
-        profileChip?.text = profile.name; stageChip?.text = profile.stage.label; mbtiChip?.text = profile.mbti.label
-        fabProfileLabel?.text = profile.name; fabStageLabel?.text = profile.stage.label; fabMbtiLabel?.text = profile.mbti.label
-        savePrefs()
+        reloadPreferences()
     }
 
     private fun showStageSelection() {
+        if (AIReplyEngine.isRequesting || ImagePickerActivity.isProcessing) { toast("请先完成或取消当前分析"); return }
         val layout = suggestView ?: return; clearContent()
         val cl = contentLayout ?: return
-        selHeader(cl, "追求阶段")
+        selHeader(cl, "关系参考（可选）")
         PursuitStage.values().forEach { stage ->
             val sel = stage == AIReplyEngine.currentStage
             selRow(cl, stage.label, null, sel) {
@@ -457,15 +733,16 @@ class FloatingWindowService : Service() {
     }
 
     private fun showMbtiSelection() {
+        if (AIReplyEngine.isRequesting || ImagePickerActivity.isProcessing) { toast("请先完成或取消当前分析"); return }
         val layout = suggestView ?: return; clearContent()
         val cl = contentLayout ?: return
-        selHeader(cl, "对方 MBTI")
+        selHeader(cl, "MBTI（可选）")
         val isDefault = AIReplyEngine.currentMbti == null
         cl.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(dp(16), 0, dp(16), 0)
             addView(TextView(this@FloatingWindowService).apply {
-                text = "默认（不明确）"; textSize = 12f; gravity = Gravity.CENTER
+                text = "不设置"; textSize = 12f; gravity = Gravity.CENTER
                 setTextColor(if (isDefault) Color.WHITE else cText1)
                 background = if (isDefault) pill(cDark) else pill(cSurface)
                 setPadding(dp(8), dp(10), dp(8), dp(10))
@@ -506,7 +783,7 @@ class FloatingWindowService : Service() {
     private fun selHeader(cl: LinearLayout, title: String) {
         cl.addView(TextView(this).apply {
             text = title; textSize = 10f; setTextColor(cText2)
-            letterSpacing = 0.06f; setPadding(dp(20), dp(14), dp(20), dp(6))
+            letterSpacing = 0f; setPadding(dp(20), dp(14), dp(20), dp(6))
         }, mp())
         divider(cl)
     }
@@ -546,26 +823,15 @@ class FloatingWindowService : Service() {
     private fun createFab() {
         val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-        // 主按钮：深色圆角矩形
-        val fab = TextView(this).apply {
-            text = "答"; textSize = 18f; setTextColor(Color.WHITE)
-            setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
-            background = rect(cDark, 16)
+        val fab = ImageButton(this).apply {
+            setImageResource(R.drawable.ic_lucide_message_circle)
+            imageTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            contentDescription = "选择聊天截图"
+            background = pill(cBlue)
+            setOnClickListener { onFabClicked() }
         }
         container.addView(fab, LinearLayout.LayoutParams(dp(52), dp(52)))
-
-        // 三个小标签（极简）
-        val chipW = LinearLayout.LayoutParams(dp(52), LinearLayout.LayoutParams.WRAP_CONTENT)
-            .also { it.setMargins(0, dp(3), 0, 0) }
-
-        val profileLabel = fabLabel(currentProfileName()) { showProfileSelection() }
-        val mbtiLabel    = fabLabel(AIReplyEngine.currentMbti?.label ?: "默认") { showMbtiSelection() }
-        val stageLabel   = fabLabel(AIReplyEngine.currentStage.label) { showStageSelection() }
-        container.addView(profileLabel, chipW)
-        container.addView(mbtiLabel, chipW)
-        container.addView(stageLabel, chipW)
-
-        fabProfileLabel = profileLabel; fabMbtiLabel = mbtiLabel; fabStageLabel = stageLabel
         updateChatProfileVisibility()
 
         val px = prefs.getInt("fab_x", dp(16)); val py = prefs.getInt("fab_y", dp(120))
@@ -593,7 +859,7 @@ class FloatingWindowService : Service() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!isDrag) onFabClicked() else snapToEdge(container, params)
+                    if (!isDrag) fab.performClick() else snapToEdge(container, params)
                     idleHandler.postDelayed(idleRunnable, 3000)
                     true
                 }
@@ -632,75 +898,20 @@ class FloatingWindowService : Service() {
 
     private fun onFabClicked() {
         if (suggestView?.visibility == View.VISIBLE) { hideWindow(); return }
-        if (!SubscriptionManager.isAccessAllowed(this)) { showPaywall(); return }
+        if (!ArkSettings.hasSaved(this)) {
+            toast("请先在设置中配置火山方舟")
+            startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        }
         if (!AIReplyEngine.canRequest()) { toast("请稍候"); return }
         startActivity(Intent(this, ImagePickerActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         })
     }
 
-    private fun showPaywall() {
-        val layout = suggestView ?: return; clearContent()
-        val cl = contentLayout ?: return
-        val px = dp(24)
-
-        // 状态标题
-        cl.addView(TextView(this).apply {
-            text = "需要订阅"
-            textSize = 13f; setTextColor(cRed)
-            setTypeface(null, Typeface.BOLD)
-            setPadding(px, dp(20), px, dp(4))
-        }, mp())
-        cl.addView(TextView(this).apply {
-            text = "开通订阅解锁聊天军师全部功能"
-            textSize = 11f; setTextColor(cText2); setPadding(px, 0, px, dp(20))
-        }, mp())
-
-        // 价格 + 订阅按钮
-        cl.addView(TextView(this).apply {
-            text = "${SubscriptionManager.PRICE_LABEL}  联系订阅"
-            textSize = 15f; setTextColor(Color.WHITE)
-            setTypeface(null, Typeface.BOLD)
-            background = rect(cDark, 14); gravity = Gravity.CENTER
-            setPadding(0, dp(16), 0, dp(16))
-            setOnClickListener {
-                startActivity(Intent(this@FloatingWindowService, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    putExtra("show_wechat", true)
-                })
-                hideWindow()
-            }
-        }, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).also { it.setMargins(px, 0, px, dp(10)) })
-
-        // 激活码入口
-        cl.addView(TextView(this).apply {
-            text = "已有激活码，点此输入"
-            textSize = 12f; setTextColor(cBlue); gravity = Gravity.CENTER
-            setPadding(0, dp(10), 0, dp(10))
-            setOnClickListener {
-                startActivity(Intent(this@FloatingWindowService, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    putExtra("show_activation", true)
-                })
-                hideWindow()
-            }
-        }, mp())
-
-        divider(cl, dp(8))
-        cl.addView(TextView(this).apply {
-            text = "关闭"; textSize = 11f; setTextColor(cText2); gravity = Gravity.CENTER
-            setPadding(0, dp(12), 0, dp(12))
-            setOnClickListener { hideWindow() }
-        }, mp())
-
-        layout.visibility = View.VISIBLE
-    }
-
     // ── 工具 ──────────────────────────────────────────────────────────────
 
-    private fun currentProfileName() = ProfileStore.getCurrent(this)?.name ?: "默认"
+    private fun currentProfileName() = ProfileStore.getCurrent(this)?.name ?: "不指定"
     private fun subText(text: String) = TextView(this).apply {
         this.text = text; textSize = 12f; setTextColor(cText2); setPadding(dp(20), 0, dp(20), 0)
     }
@@ -713,13 +924,43 @@ class FloatingWindowService : Service() {
     }
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     private fun loadPrefs() {
-        AIReplyEngine.currentStage = PursuitStage.values()[prefs.getInt("stage", PursuitStage.WARMING.ordinal)]
+        AIReplyEngine.currentStage = PursuitStage.entries.getOrElse(prefs.getInt("stage", PursuitStage.UNSPECIFIED.ordinal)) { PursuitStage.UNSPECIFIED }
         AIReplyEngine.currentMbti  = if (prefs.getBoolean("mbti_selected", false))
-            MbtiType.values()[prefs.getInt("mbti", 0)] else null
+            MbtiType.entries.getOrNull(prefs.getInt("mbti", 0)) else null
         ProfileStore.getCurrent(this)?.let { AIReplyEngine.currentStage = it.stage; AIReplyEngine.currentMbti = it.mbti }
+    }
+    fun reloadPreferences() {
+        AIReplyEngine.clearImageContext()
+        clearResultMemory()
+        lastAnalysis = ""
+        lastAnalysisOwner = null
+        loadPrefs()
+        stageChip?.text = AIReplyEngine.currentStage.label
+        mbtiChip?.text = AIReplyEngine.currentMbti?.label ?: "默认"
+        profileChip?.text = currentProfileName()
+        updateChatProfileVisibility()
+    }
+    fun reloadAppearance() {
+        val visibleResult = currentResult
+        suggestView?.let { runCatching { windowManager.removeView(it) } }
+        fabContainer?.let { runCatching { windowManager.removeView(it) } }
+        suggestView = null; contentLayout = null; contentScroll = null; actionBar = null
+        resizeButton = null; fabContainer = null
+        createSuggestView()
+        createFab()
+        applyHostVisibility()
+        visibleResult?.let { updateSuggestions(it) }
+    }
+    fun reloadDisplaySettings() {
+        currentResult?.let { updateSuggestions(it) }
     }
     private fun savePrefs() {
         val mbti = AIReplyEngine.currentMbti
+        val profile = ProfileStore.getCurrent(this)
+        if (profile != null) {
+            ProfileStore.save(this, profile.copy(stage = AIReplyEngine.currentStage, mbti = mbti))
+            return
+        }
         prefs.edit()
             .putInt("stage", AIReplyEngine.currentStage.ordinal)
             .putBoolean("mbti_selected", mbti != null)

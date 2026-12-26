@@ -13,6 +13,13 @@
 .externalNativeBuild
 .cxx
 local.properties
+*.keystore
+*.jks
+*.p12
+*.apk
+*.aab
+signing.properties
+**/.env
 
 server/.env
 server/node_modules

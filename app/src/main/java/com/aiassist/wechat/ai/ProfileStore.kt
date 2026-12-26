@@ -7,8 +7,8 @@ import org.json.JSONObject
 data class Profile(
     val id: String,
     val name: String,
-    val mbti: MbtiType = MbtiType.ENFP,
-    val stage: PursuitStage = PursuitStage.WARMING
+    val mbti: MbtiType? = null,
+    val stage: PursuitStage = PursuitStage.UNSPECIFIED
 )
 
 object ProfileStore {
@@ -27,8 +27,8 @@ object ProfileStore {
                 Profile(
                     id    = obj.getString("id"),
                     name  = obj.getString("name"),
-                    mbti  = MbtiType.valueOf(obj.getString("mbti")),
-                    stage = PursuitStage.valueOf(obj.getString("stage"))
+                    mbti  = MbtiType.entries.firstOrNull { it.name == obj.optString("mbti") },
+                    stage = PursuitStage.entries.firstOrNull { it.name == obj.optString("stage") } ?: PursuitStage.UNSPECIFIED
                 )
             }
         } catch (e: Exception) { emptyList() }
@@ -61,7 +61,7 @@ object ProfileStore {
         return getAll(context).find { it.id == id }
     }
 
-    fun newId(): String = System.currentTimeMillis().toString()
+    fun newId(): String = java.util.UUID.randomUUID().toString()
 
     private fun persist(context: Context, list: List<Profile>) {
         val arr = JSONArray()
@@ -69,7 +69,7 @@ object ProfileStore {
             arr.put(JSONObject().apply {
                 put("id", p.id)
                 put("name", p.name)
-                put("mbti", p.mbti.name)
+                put("mbti", p.mbti?.name ?: JSONObject.NULL)
                 put("stage", p.stage.name)
             })
         }

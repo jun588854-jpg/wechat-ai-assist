@@ -12,12 +12,14 @@ object DisplaySettings {
     const val TIMING   = "show_timing"
     const val DRAFT    = "show_draft"
     const val CHAT_PROFILE = "show_chat_profile"
+    const val FEEDBACK = "show_reply_feedback"
 
     private val defaults = mapOf(
         EMOTION to false,
         TIMELINE to false,
         DRAFT to false,
-        CHAT_PROFILE to false
+        CHAT_PROFILE to false,
+        FEEDBACK to false
     )
 
     fun get(ctx: Context, key: String): Boolean =

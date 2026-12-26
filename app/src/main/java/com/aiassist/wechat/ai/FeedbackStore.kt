@@ -1,30 +1,19 @@
 package com.aiassist.wechat.ai
 
 import android.content.Context
-import android.content.SharedPreferences
+import org.json.JSONArray
 
 object FeedbackStore {
-    private var prefs: SharedPreferences? = null
+    private fun prefs(context: Context) = context.getSharedPreferences("favorites", Context.MODE_PRIVATE)
+    fun all(context: Context): List<String> = runCatching {
+        val array = JSONArray(prefs(context).getString("items", "[]"))
+        List(array.length()) { array.getString(it) }
+    }.getOrDefault(emptyList())
 
-    private fun p(context: Context): SharedPreferences =
-        prefs ?: context.applicationContext
-            .getSharedPreferences("feedback_examples", Context.MODE_PRIVATE)
-            .also { prefs = it }
-
-    private fun key(stage: PursuitStage, mbti: MbtiType) = "${stage.name}_${mbti.name}"
-
-    fun save(context: Context, reply: String, stage: PursuitStage, mbti: MbtiType) {
-        val list = get(context, stage, mbti).toMutableList()
-        if (reply !in list) {
-            list.add(0, reply)
-            if (list.size > 8) list.removeAt(list.size - 1)
-        }
-        p(context).edit().putString(key(stage, mbti), list.joinToString("|||")).apply()
+    fun save(context: Context, reply: String) {
+        val items = (listOf(reply) + all(context)).distinct().take(100)
+        prefs(context).edit().putString("items", JSONArray(items).toString()).apply()
     }
 
-    fun get(context: Context, stage: PursuitStage, mbti: MbtiType): List<String> {
-        val stored = p(context).getString(key(stage, mbti), "") ?: return emptyList()
-        return if (stored.isBlank()) emptyList()
-        else stored.split("|||").filter { it.isNotBlank() }
-    }
+    fun clear(context: Context) = prefs(context).edit().clear().apply()
 }

@@ -1,5 +1,3 @@
-﻿import java.util.Properties
-
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -14,22 +12,13 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.aiassist.wechat"
+        applicationId = "com.aiassist.wechat.community"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 28
+        versionName = "1.4.20-open"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-
-        val localProps = Properties()
-        val propsFile = rootProject.file("local.properties")
-        if (propsFile.exists()) {
-            propsFile.inputStream().use { localProps.load(it) }
-        }
-        buildConfigField("String", "ARK_API_KEY", "\"${localProps["ARK_API_KEY"] ?: ""}\"")
-        buildConfigField("String", "ARK_MODEL_ID", "\"${localProps["ARK_MODEL_ID"] ?: ""}\"")
-        buildConfigField("String", "ACTIVATION_API_BASE_URL", "\"${localProps["ACTIVATION_API_BASE_URL"] ?: ""}\"")
     }
 
     buildTypes {
